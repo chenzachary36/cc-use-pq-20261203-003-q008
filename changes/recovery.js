@@ -24,11 +24,11 @@ function patch(before, observed) {
   return notes;
 }
 
-export function restorationReport(previous, observed, obligations) {
+export function restorationReport(previous, observed, obligations, groups = null) {
   const known = normalizeTopology(previous);
   const current = normalizeTopology(observed);
-  const safe = review(known, obligations);
-  const actual = review(current, obligations);
+  const safe = review(known, obligations, groups);
+  const actual = review(current, obligations, groups);
   const lost = lostCoverage(safe, actual);
   const sourceFingerprint = digest(known);
   const observedFingerprint = digest(current);

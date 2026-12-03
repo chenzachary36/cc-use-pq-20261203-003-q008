@@ -1,5 +1,7 @@
 import { normalizeTopology } from '../policy/topology.js';
+import { groupChange } from '../policy/groups.js';
 import { array, checkHash, description, digest, id, indexed, must, number, object, options } from '../policy/values.js';
+import { adjustmentView } from '../verification/group-causality.js';
 import { lostCoverage } from '../verification/invariants.js';
 import { compare, review } from '../verification/review.js';
 
@@ -17,11 +19,28 @@ function stage(raw) {
   return { id: id(raw.id), reason: description(raw.reason), operations };
 }
 
+function isNormalizedGroupAdjustment(value) {
+  return value && typeof value === 'object'
+    && typeof value.effectiveAtMillis === 'number'
+    && Array.isArray(value.registry?.groups)
+    && value.registry.groups[0]?.members?.[0]?.ip !== undefined;
+}
+
 export function normalizePlan(raw) {
-  object(raw, ['id', 'base', 'reason', 'stages']);
+  object(raw, ['id', 'base', 'reason', 'stages'], ['groupAdjustment']);
   const stages = array(raw.stages, 24, stage, 1);
   indexed(stages);
-  return { id: id(raw.id), base: checkHash(raw.base), reason: description(raw.reason), stages };
+  const document = {
+    id: id(raw.id),
+    base: checkHash(raw.base),
+    reason: description(raw.reason),
+    stages
+  };
+  if (raw.groupAdjustment !== undefined) {
+    document.groupAdjustment = isNormalizedGroupAdjustment(raw.groupAdjustment)
+      ? raw.groupAdjustment : groupChange(raw.groupAdjustment);
+  }
+  return document;
 }
 
 export function applyStage(net, change) {
@@ -56,6 +75,8 @@ export function inspectPlan(base, obligations, rawPlan) {
     const next = applyStage(candidate, phase);
     const report = review(next, obligations);
     const vanished = lostCoverage(initial, report);
+    const group = plan.groupAdjustment
+      ? adjustmentView(next, plan.groupAdjustment, { contracts: obligations }) : null;
     stages.push({
       step: number(i + 1, 1, 24),
       id: phase.id,
@@ -64,11 +85,19 @@ export function inspectPlan(base, obligations, rawPlan) {
       pass: report.pass && vanished.length === 0,
       findings: report.findings.filter(item => !item.pass).concat(vanished),
       warnings: report.warnings,
-      difference: compare(previous, report)
+      difference: compare(previous, report),
+      group
     });
     previous = report;
     candidate = next;
   }
+  const groupSummary = plan.groupAdjustment ? {
+    group: plan.groupAdjustment.group,
+    revision: plan.groupAdjustment.revision,
+    effectiveAt: plan.groupAdjustment.effectiveAt,
+    revocationEnforced: stages.every(item => item.group?.revocationEnforced === true),
+    syncCompleteAtEveryStage: stages.every(item => item.group?.sync.complete === true)
+  } : null;
   return {
     plan: plan.id,
     base: plan.base,
@@ -76,6 +105,7 @@ export function inspectPlan(base, obligations, rawPlan) {
     allStagesPass: stages.every(item => item.pass),
     originalPass: initial.pass,
     stages,
-    finalPass: stages.at(-1).pass
+    finalPass: stages.at(-1).pass,
+    group: groupSummary
   };
 }

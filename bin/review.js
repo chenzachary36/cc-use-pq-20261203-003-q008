@@ -2,6 +2,7 @@ import { mkdir, readFile, stat } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { contracts } from '../policy/contracts.js';
 import { inventory, matchInventory } from '../verification/coverage.js';
+import { impactAnalysis } from '../verification/impact.js';
 import { normalizeTopology } from '../policy/topology.js';
 import { digest, must, number } from '../policy/values.js';
 import { review } from '../verification/review.js';
@@ -9,8 +10,9 @@ import { review } from '../verification/review.js';
 const help = {
   usage: 'node bin/review.js 命令 参数',
   commands: [
-    'check 拓扑 承诺',
+    'check 拓扑 承诺 [组登记]',
     'coverage 拓扑 承诺 服务清单',
+    'impact 拓扑 承诺 组登记 调整草案',
     'initialize 记录库 登记文件',
     'register 记录库 设计者 变更方案',
     'approve 记录库 安全审核员 方案编号 末阶段指纹',
@@ -18,6 +20,7 @@ const help = {
     'reconcile 记录库 安全审核员 方案编号 恢复观察',
     'restore-report 记录库 方案编号',
     'status 记录库 [方案编号]',
+    'group-status 记录库 方案编号',
     'inspect 记录库 [快照指纹]',
     'evidence 记录库 观察清单',
     'verify 记录库',
@@ -67,6 +70,9 @@ async function handle(api, action, args) {
     case 'status':
       arity(args, 0, 1);
       return api.status(one);
+    case 'group-status':
+      arity(args, 1);
+      return api.groupStatus(one);
     case 'inspect':
       arity(args, 0, 1);
       return api.inspect(one);
@@ -95,9 +101,15 @@ async function main() {
     return help;
   }
   if (action === 'check') {
-    arity(rest, 1);
+    arity(rest, 1, 2);
     const net = normalizeTopology(await input(first));
-    return { fingerprint: digest(net), report: review(net, await input(rest[0])) };
+    const groups = rest[1] === undefined ? null : await input(rest[1]);
+    return { fingerprint: digest(net), report: review(net, await input(rest[0]), groups) };
+  }
+  if (action === 'impact') {
+    arity(rest, 3);
+    return impactAnalysis(await input(first), await input(rest[0]),
+      await input(rest[1]), await input(rest[2]));
   }
   if (action === 'coverage') {
     arity(rest, 2);

@@ -1,7 +1,9 @@
 import { contracts } from '../policy/contracts.js';
+import { groupRegistry } from '../policy/groups.js';
 import { normalizeTopology } from '../policy/topology.js';
 import { array, checkHash, date, description, digest, id, indexed, must, number, object, options, ordered } from '../policy/values.js';
 import { review } from '../verification/review.js';
+import { adjustmentView } from '../verification/group-causality.js';
 import { compareObservations } from '../verification/observations.js';
 import { verifyHistory } from './verification.js';
 import { restorationReport } from './recovery.js';
@@ -54,16 +56,18 @@ export function openReview(file, clock = () => new Date().toISOString()) {
   }
   return {
     initialize(raw) {
-      object(raw, ['topology', 'contracts', 'operators']);
+      object(raw, ['topology', 'contracts', 'operators'], ['groups']);
       const net = normalizeTopology(raw.topology);
       const promised = contracts(raw.contracts);
       const operators = ordered(array(raw.operators, 100, member, 3));
       indexed(operators);
       must(['network', 'safety', 'observer'].every(name => operators.some(op => op.role === name)),
         'missing_operator_role', '变更、审查和观察需要各自登记');
+      const groups = raw.groups === undefined
+        ? { groups: [], managementGroups: [] } : groupRegistry(raw.groups);
       const current = digest(net);
-      const identity = digest({ current, promised, operators });
-      const preflight = review(net, promised);
+      const identity = digest({ current, promised, operators, groups });
+      const preflight = review(net, promised, groups);
       must(preflight.pass, 'unsafe_baseline', '初始基线没有满足通信和隔离承诺');
       return db.write(() => {
         const row = db.first('SELECT identity FROM workspace WHERE singleton=1');
@@ -71,10 +75,10 @@ export function openReview(file, clock = () => new Date().toISOString()) {
           must(row.identity === identity, 'already_initialized', '该记录库已绑定其他基线');
           return { current: workspace(db).current, replayed: true };
         }
-        const state = { current, active: null, promised, operators };
+        const state = { current, active: null, promised, operators, groups };
         db.execute('INSERT INTO workspace VALUES (1,?,?)', identity, JSON.stringify(state));
         record(db, current, net);
-        writeEvent('initialized', { fingerprint: current, obligations: digest(promised) });
+        writeEvent('initialized', { fingerprint: current, obligations: digest(promised), groups: digest(groups) });
         return { current, replayed: false };
       });
     },
@@ -112,6 +116,10 @@ export function openReview(file, clock = () => new Date().toISOString()) {
         must(progress.status === 'proposed' && !instance.active && document.base === instance.current,
           'approval_unavailable', '基线已变化、有其他在途方案或此方案已办理');
         must(preflight.allStagesPass, 'unsafe_stage', '有中间阶段不满足通信或隔离承诺');
+        if (document.groupAdjustment) {
+          must(preflight.group?.revocationEnforced === true, 'unsafe_group_revocation',
+            '地址组调整的某个阶段仍允许已撤销成员端到端建立通信');
+        }
         progress.approver = actor;
         progress.status = 'approved';
         updatePlan(db, plan);
@@ -142,7 +150,7 @@ export function openReview(file, clock = () => new Date().toISOString()) {
         const predicted = applyStage(loadSnapshot(db, instance.current), document.stages[step - 1]);
         must(digest(predicted) === expected.after && expected.before === instance.current,
           'stage_integrity', '当前阶段的预计拓扑与审批证据不一致');
-        const report = review(observed, instance.promised);
+        const report = review(observed, instance.promised, instance.groups);
         const accepted = report.pass && hash === expected.after;
         progress.observations.push({ step, hash, actor, expected: expected.after, accepted,
           failures: report.findings.filter(item => !item.pass) });
@@ -171,7 +179,7 @@ export function openReview(file, clock = () => new Date().toISOString()) {
         must(instance.active === name && plan.progress.status === 'halted',
           'no_halted_change', '只有暂停中的当前变更可以恢复基线');
         must(instance.current === fingerprint, 'restore_required', '现场观察尚未回到最后认可的基线');
-        const report = review(observed, instance.promised);
+        const report = review(observed, instance.promised, instance.groups);
         must(report.pass, 'unsafe_restoration', '恢复后的拓扑没有满足安全承诺');
         plan.progress.status = 'reconciled';
         updatePlan(db, plan);
@@ -191,7 +199,25 @@ export function openReview(file, clock = () => new Date().toISOString()) {
       return db.read(() => {
         const instance = workspace(db);
         const key = name === undefined ? instance.current : checkHash(name);
-        return { fingerprint: key, report: review(loadSnapshot(db, key), instance.promised) };
+        return { fingerprint: key, report: review(loadSnapshot(db, key), instance.promised, instance.groups) };
+      });
+    },
+    groupStatus(name) {
+      return db.read(() => {
+        const instance = workspace(db);
+        const plan = needPlan(db, name);
+        const adjustment = plan.document.groupAdjustment;
+        must(adjustment, 'no_group_adjustment', '该方案没有携带地址组调整');
+        const current = loadSnapshot(db, instance.current);
+        const view = adjustmentView(current, adjustment, { contracts: instance.promised });
+        return {
+          plan: plan.document.id,
+          status: plan.progress.status,
+          cursor: plan.progress.cursor,
+          current: instance.current,
+          active: instance.active,
+          ...view
+        };
       });
     },
     previewRestoration(name) {
@@ -201,7 +227,8 @@ export function openReview(file, clock = () => new Date().toISOString()) {
         must(instance.active === name && plan.progress.status === 'halted',
           'no_halted_change', '没有可核对的暂停方案');
         const observed = plan.progress.observations.at(-1);
-        return restorationReport(loadSnapshot(db, instance.current), loadSnapshot(db, observed.hash), instance.promised);
+        return restorationReport(loadSnapshot(db, instance.current), loadSnapshot(db, observed.hash),
+          instance.promised, instance.groups);
       });
     },
     compareEvidence(raw) {

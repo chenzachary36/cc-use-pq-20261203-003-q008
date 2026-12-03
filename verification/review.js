@@ -1,18 +1,20 @@
 import { claimLabel, contracts, expansion, flowKey } from '../policy/contracts.js';
+import { createGroupResolver } from '../policy/groups.js';
 import { shadowed } from '../policy/filters.js';
 import { topology } from '../policy/topology.js';
 import { must } from '../policy/values.js';
 import { evaluateFlow } from './path.js';
 import { summary } from './summary.js';
 
-function rowFor(net, clause, flow) {
-  const result = evaluateFlow(net, flow, clause);
+function rowFor(net, clause, flow, resolveGroup) {
+  const result = evaluateFlow(net, flow, clause, resolveGroup);
   return { contract: clause.id, kind: clause.kind, flow: claimLabel(flow), ...result };
 }
 
-export function review(rawNet, rawContracts) {
+export function review(rawNet, rawContracts, registry = null, atMillis = null) {
   const net = topology(rawNet);
   const promised = contracts(rawContracts);
+  const resolveGroup = registry ? createGroupResolver(registry, atMillis ?? Date.now()) : null;
   const findings = [];
   const represented = new Map();
   const warnings = [];
@@ -32,7 +34,7 @@ export function review(rawNet, rawContracts) {
       must(!prior || prior.kind === clause.kind, 'conflicting_expectations',
         `连接承诺相互冲突 ${prior?.id ?? ''} 与 ${clause.id}`);
       represented.set(key, clause);
-      findings.push(rowFor(net, clause, flow));
+      findings.push(rowFor(net, clause, flow, resolveGroup));
     }
   }
   for (const device of net.devices.values()) {

@@ -15,7 +15,8 @@ export function checkProjections(db, events, state) {
     const invalid = code => issues.push({ sequence: row.sequence, code, plan: event.plan ?? null });
     if (event.kind === 'initialized') {
       known = event.fingerprint;
-      if (state.identity !== digest({ current: known, promised: state.promised, operators: state.operators })) {
+      if (state.identity !== digest({ current: known, promised: state.promised,
+        operators: state.operators, groups: state.groups ?? { groups: [], managementGroups: [] } })) {
         invalid('operator_binding_changed');
       }
       continue;

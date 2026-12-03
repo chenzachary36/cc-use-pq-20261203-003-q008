@@ -19,7 +19,7 @@ function choose(device, destination) {
   return { best, tied };
 }
 
-export function walk(net, flow, session = new Set()) {
+export function walk(net, flow, session = new Set(), resolveGroup = null) {
   let hop = flow.source.edge;
   const visited = new Set();
   const trace = [];
@@ -34,7 +34,7 @@ export function walk(net, flow, session = new Set()) {
     if (!device.active) {
       return { result: 'device_unavailable', at: hop, trace };
     }
-    const verdict = filter(device.rules, flow, session.has(hop));
+    const verdict = filter(device.rules, flow, session.has(hop), resolveGroup);
     const step = { device: hop, action: verdict.action, rule: verdict.rule, mechanism: verdict.mechanism };
     trace.push(step);
     if (verdict.action === 'deny') {
@@ -64,8 +64,8 @@ function publicTrace({ tracked, ...evidence }) {
   return evidence;
 }
 
-export function evaluateFlow(net, flow, contract) {
-  const forward = walk(net, flow);
+export function evaluateFlow(net, flow, contract, resolveGroup = null) {
+  const forward = walk(net, flow, new Set(), resolveGroup);
   if (contract.kind === 'isolated') {
     return {
       pass: forward.result === 'blocked',
@@ -82,7 +82,7 @@ export function evaluateFlow(net, flow, contract) {
     return { pass: true, outcome: 'accessible', forward: publicTrace(forward), reverse: null };
   }
   const reverse = walk(net, { ...flow, source: flow.destination, destination: flow.source,
-    port: contract.returnPort }, forward.tracked);
+    port: contract.returnPort }, forward.tracked, resolveGroup);
   const pass = reverse.result === 'delivered';
   return { pass, outcome: pass ? 'accessible' : 'return_failed',
     forward: publicTrace(forward), reverse: publicTrace(reverse) };
